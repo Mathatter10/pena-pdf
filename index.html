@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pena PDF</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css?v=a32088fd8b">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 6 9l2 9h8l2-9z" fill="#c0461f"/><path d="M12 2v10" stroke="#18222b" stroke-width="1.6"/><circle cx="12" cy="12.5" r="1.6" fill="#18222b"/><path d="M8 20h8v2H8z" fill="#f1efe9"/></svg>
+    <span>Pena PDF</span>
+  </div>
+  <div class="file-actions">
+    <button class="tbtn" id="btnNew" title="Dokumen kosong baru">Baru</button>
+    <button class="tbtn" id="btnOpen" title="Buka PDF (Ctrl+O)">Buka</button>
+    <button class="tbtn primary" id="btnSave" title="Simpan PDF (Ctrl+S)" disabled>Simpan PDF</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button class="tbtn icon" id="btnUndo" title="Urungkan (Ctrl+Z)" aria-label="Urungkan" disabled></button>
+    <button class="tbtn icon" id="btnRedo" title="Ulangi (Ctrl+Y)" aria-label="Ulangi" disabled></button>
+  </div>
+  <div class="docname" id="docName">Belum ada dokumen</div>
+</header>
+
+<nav class="tabs" role="tablist" id="tabs"></nav>
+<div class="ribbon" id="ribbon" role="toolbar" aria-label="Alat"></div>
+
+<main class="layout">
+  <aside class="sidebar" aria-label="Halaman">
+    <div class="side-head"><span>Halaman</span><span id="pageCount" class="muted"></span></div>
+    <div id="thumbs" class="thumbs"></div>
+  </aside>
+
+  <section class="viewer" id="viewer" data-tool="select">
+    <div id="pages" class="pages"></div>
+    <div id="organizer" class="organizer" hidden></div>
+    <div id="empty" class="empty">
+      <div class="empty-card" id="dropZone">
+        <h1>Buka PDF untuk mulai mengedit</h1>
+        <p>Seret file PDF ke sini, pilih dari perangkat, atau foto dokumen dengan kamera HP. Semua proses berjalan di browser Anda, tanpa diunggah ke mana pun.</p>
+        <div class="btn-row center">
+          <button class="btn primary" id="emptyOpen">Pilih PDF</button>
+          <button class="btn" id="emptyPhoto">Foto ke PDF</button>
+          <button class="btn" id="emptySample">Coba dokumen contoh</button>
+        </div>
+        <div class="btn-row center">
+          <button class="btn" id="emptyMerge">Gabung beberapa PDF</button>
+          <button class="btn" id="emptyNew">Dokumen kosong</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="inspector" aria-label="Panel">
+    <div class="insp-tabs" role="tablist" id="inspTabs"></div>
+    <div class="insp-body" id="inspBody"></div>
+  </aside>
+</main>
+
+<footer class="statusbar">
+  <div class="nav">
+    <button class="sbtn" id="prevPage" aria-label="Halaman sebelumnya">‹</button>
+    <label>Halaman <input id="pageInput" type="number" min="1" value="1" aria-label="Nomor halaman"></label>
+    <span id="pageTotal">/ 0</span>
+    <button class="sbtn" id="nextPage" aria-label="Halaman berikutnya">›</button>
+  </div>
+  <div class="zoom">
+    <button class="sbtn" id="zoomOutS" aria-label="Perkecil">−</button>
+    <select id="zoomSel" aria-label="Zoom"></select>
+    <button class="sbtn" id="zoomInS" aria-label="Perbesar">+</button>
+  </div>
+  <div id="statusTool" class="muted"></div>
+</footer>
+
+<input type="file" id="fileOpen" accept="application/pdf,.pdf" hidden>
+<input type="file" id="fileInsert" accept="application/pdf,.pdf" multiple hidden>
+<input type="file" id="fileImage" accept="image/*" hidden>
+<dialog id="dlg"></dialog>
+<div id="busy" class="busy" hidden><div class="busy-card"><div class="spinner"></div><span id="busyMsg">Memproses…</span><button class="btn small" id="busyCancel" hidden>Batal</button></div></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/pdf-lib.min.js"></script>
+<script src="vendor/fontkit.umd.min.js"></script>
+<script src="vendor/tesseract/tesseract.min.js"></script>
+<script src="app.js?v=50ee8c69ec"></script>
+</body>
+</html>
