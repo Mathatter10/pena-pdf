@@ -83,6 +83,9 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   png: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M12 8v8M8.5 12.5 12 16l3.5-3.5"/>',
   txt: '<path d="M6 3h8l4 4v14H6z"/><path d="M9 11h6M9 14h6M9 17h4"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  left: '<path d="M15 5 8 12l7 7"/>',
+  right: '<path d="m9 5 7 7-7 7"/>',
   compress: '<path d="M6 3h8l4 4v14H6z"/><path d="M12 7v4M10 9l2 2 2-2M12 18v-4M10 16l2-2 2 2"/>',
   comments: '<path d="M4 5h16v11H9l-5 4z"/>',
   ocr: '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M8 9h8M8 12h8M8 15h5"/>',
@@ -1297,6 +1300,197 @@ async function save() {
   finally { busy(false); }
 }
 
+// ---------- photos (camera / gallery) to PDF ----------
+const PHOTO_MAX = 2400; // longest side kept from the camera image (~200 DPI on A4)
+const PHOTO_MODES = [
+  ['doc', 'Dokumen: latar putih, bayangan dihapus'],
+  ['color', 'Warna asli'],
+  ['gray', 'Abu-abu'],
+  ['bw', 'Hitam-putih (teks paling tajam)'],
+];
+async function loadPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode(); // <img> applies the EXIF rotation of phone photos
+    const k = Math.min(1, PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = h('canvas', { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return { id: uid(), canvas: c, rot: 0, name: file.name, crop: findPaper(c) };
+  } finally { URL.revokeObjectURL(url); }
+}
+// The sheet of paper in a photo: the bright region found by an Otsu threshold on a small copy,
+// taken as the longest run of mostly-bright rows, then of mostly-bright columns within them.
+// Returns null when no clear sheet stands out from its surroundings.
+function findPaper(src) {
+  const k = Math.min(1, 320 / Math.max(src.width, src.height)); const w = Math.max(1, Math.round(src.width * k)), ht = Math.max(1, Math.round(src.height * k));
+  const c = h('canvas', { width: w, height: ht }); const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, w, ht);
+  const d = g.getImageData(0, 0, w, ht).data; const lum = new Uint8Array(w * ht); const hist = new Array(256).fill(0);
+  for (let i = 0; i < w * ht; i++) { const l = (0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]) | 0; lum[i] = l; hist[l]++; }
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sb = 0, wb = 0, best = 0, t = 128;
+  for (let i = 0; i < 256; i++) { wb += hist[i]; if (!wb) continue; const wf = w * ht - wb; if (!wf) break; sb += i * hist[i];
+    const mb = sb / wb, mf = (sum - sb) / wf, v = wb * wf * (mb - mf) ** 2; if (v > best) { best = v; t = i; } }
+  const run = (n, frac) => { let bs = 0, bl = 0, s0 = -1; for (let i = 0; i <= n; i++) { if (i < n && frac(i) > 0.5) { if (s0 < 0) s0 = i; } else if (s0 >= 0) { if (i - s0 > bl) { bl = i - s0; bs = s0; } s0 = -1; } } return [bs, bl]; };
+  const [y0, yl] = run(ht, (y) => { let n = 0; for (let x = 0; x < w; x++) n += lum[y * w + x] > t; return n / w; });
+  if (!yl) return null;
+  const [x0, xl] = run(w, (x) => { let n = 0; for (let y = y0; y < y0 + yl; y++) n += lum[y * w + x] > t; return n / yl; });
+  const area = (xl * yl) / (w * ht);
+  if (!xl || area < 0.2 || area > 0.93) return null;
+  const ix = xl * 0.015, iy = yl * 0.015; // trim the slivers of table left by a slightly turned sheet
+  return { x: (x0 + ix) / k, y: (y0 + iy) / k, w: (xl - 2 * ix) / k, h: (yl - 2 * iy) / k };
+}
+// The photo cropped, rotated and scaled so its longest side is at most `max` pixels, with the colour mode applied.
+function renderPhoto(ph, mode, max, crop = true) {
+  const src = ph.canvas; const r = (crop && ph.crop) || { x: 0, y: 0, w: src.width, h: src.height };
+  const k = Math.min(1, max / Math.max(r.w, r.h));
+  const sw = Math.round(r.w * k), sh = Math.round(r.h * k); const turn = ph.rot % 180 !== 0;
+  const c = h('canvas', { width: turn ? sh : sw, height: turn ? sw : sh });
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.translate(c.width / 2, c.height / 2); g.rotate(ph.rot * Math.PI / 180); g.drawImage(src, r.x, r.y, r.w, r.h, -sw / 2, -sh / 2, sw, sh);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  if (mode !== 'color') enhancePhoto(c, mode);
+  return c;
+}
+// Document clean-up: estimate the paper colour on a coarse grid (bright pixels of each block), smooth it,
+// and divide every pixel by it. That removes shadows and uneven light and turns the paper white.
+function enhancePhoto(c, mode) {
+  const w = c.width, ht = c.height; const g = c.getContext('2d', { willReadFrequently: true });
+  const im = g.getImageData(0, 0, w, ht); const d = im.data;
+  if (mode === 'gray') {
+    for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    g.putImageData(im, 0, 0); return;
+  }
+  const B = Math.max(8, Math.round(Math.max(w, ht) / 48)); const gw = Math.ceil(w / B), gh = Math.ceil(ht / B);
+  let bg = new Float32Array(gw * gh * 3);
+  for (let by = 0; by < gh; by++) for (let bx = 0; bx < gw; bx++) {
+    const x0 = bx * B, y0 = by * B, x1 = Math.min(w, x0 + B), y1 = Math.min(ht, y0 + B);
+    let sum = 0, n = 0;
+    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const i = (y * w + x) * 4; sum += d[i] + d[i + 1] + d[i + 2]; n++; }
+    const mean = sum / n; let r = 0, gg = 0, b = 0, m = 0;
+    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const i = (y * w + x) * 4; if (d[i] + d[i + 1] + d[i + 2] >= mean) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; m++; } }
+    const o = (by * gw + bx) * 3; bg[o] = r / m; bg[o + 1] = gg / m; bg[o + 2] = b / m;
+  }
+  const pass = (src, pick) => { // 3×3 neighbourhood: max (drops dark text blocks) or mean (smooths)
+    const out = new Float32Array(src.length);
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) for (let ch = 0; ch < 3; ch++) {
+      let acc = pick === 'max' ? 0 : 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = y + dy, xx = x + dx; if (yy < 0 || xx < 0 || yy >= gh || xx >= gw) continue;
+        const v = src[(yy * gw + xx) * 3 + ch]; if (pick === 'max') acc = Math.max(acc, v); else { acc += v; n++; }
+      }
+      out[(y * gw + x) * 3 + ch] = pick === 'max' ? acc : acc / n;
+    }
+    return out;
+  };
+  bg = pass(pass(pass(bg, 'max'), 'mean'), 'mean');
+  const lo = 0.12, hi = 0.9;
+  for (let y = 0; y < ht; y++) {
+    const fy = Math.min(gh - 1, Math.max(0, (y + 0.5) / B - 0.5)); const y0 = Math.floor(fy), y1 = Math.min(gh - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < w; x++) {
+      const fx = Math.min(gw - 1, Math.max(0, (x + 0.5) / B - 0.5)); const x0 = Math.floor(fx), x1 = Math.min(gw - 1, x0 + 1), tx = fx - x0;
+      const i = (y * w + x) * 4; const v = [0, 0, 0];
+      for (let ch = 0; ch < 3; ch++) {
+        const a = bg[(y0 * gw + x0) * 3 + ch], b = bg[(y0 * gw + x1) * 3 + ch], cc = bg[(y1 * gw + x0) * 3 + ch], dd = bg[(y1 * gw + x1) * 3 + ch];
+        const p = Math.max(24, (a * (1 - tx) + b * tx) * (1 - ty) + (cc * (1 - tx) + dd * tx) * ty);
+        const n = Math.min(1.2, d[i + ch] / p); v[ch] = 255 * Math.min(1, Math.max(0, (n - lo) / (hi - lo)));
+      }
+      if (mode === 'bw') { const l = 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2] > 175 ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = l; }
+      else { d[i] = v[0]; d[i + 1] = v[1]; d[i + 2] = v[2]; }
+    }
+  }
+  g.putImageData(im, 0, 0);
+}
+async function photosToPdf(photos, o, progress) {
+  const d = await PDFDocument.create({ updateMetadata: false });
+  d.setCreationDate(new Date()); d.setProducer('Pena PDF (prototipe)'); d.setCreator('Pena PDF');
+  for (let i = 0; i < photos.length; i++) {
+    if (progress) progress(i + 1, photos.length);
+    const c = renderPhoto(photos[i], o.mode, 2200, o.crop);
+    const png = o.mode === 'bw';
+    const blob = await new Promise((r) => c.toBlob(r, png ? 'image/png' : 'image/jpeg', 0.85));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const img = png ? await d.embedPng(bytes) : await d.embedJpg(bytes);
+    let pw, ph;
+    if (o.size === 'fit') { const k = 842 / Math.max(c.width, c.height); pw = c.width * k; ph = c.height * k; }
+    else { [pw, ph] = PAGE_SIZES[o.size]; if (c.width > c.height) [pw, ph] = [ph, pw]; }
+    const m = o.size === 'fit' ? 0 : o.margin;
+    const k = Math.min((pw - 2 * m) / c.width, (ph - 2 * m) / c.height); const w = c.width * k, hh = c.height * k;
+    d.addPage([pw, ph]).drawImage(img, { x: (pw - w) / 2, y: (ph - hh) / 2, width: w, height: hh });
+    await nextFrame();
+  }
+  return d.save();
+}
+function photoInput(camera, cb) {
+  const inp = h('input', { type: 'file', accept: 'image/*', multiple: camera ? null : true, capture: camera ? 'environment' : null, hidden: true });
+  inp.addEventListener('change', () => { const fs = [...inp.files]; inp.remove(); if (fs.length) cb(fs); });
+  document.body.append(inp); inp.click();
+}
+async function photoDialog() {
+  const photos = [];
+  const hasDoc = S.pages.length > 0;
+  const v = await customDialog('Foto ke PDF', 'Ambil foto dokumen dengan kamera atau pilih dari galeri. Setiap foto menjadi satu halaman.', (body) => {
+    const mode = h('select', {}, PHOTO_MODES.map(([k, l]) => opt(k, l)));
+    const size = h('select', {}, opt('a4', 'A4'), opt('f4', 'F4 / Folio'), opt('letter', 'Letter'), opt('fit', 'Sesuai ukuran foto'));
+    const margin = h('select', {}, opt('0', 'Tanpa margin'), opt('20', 'Margin kecil (7 mm)'));
+    const target = h('select', {}, opt('new', 'Dokumen baru'), opt('append', 'Tambahkan di akhir dokumen ini'));
+    const crop = h('input', { type: 'checkbox', checked: true }); crop.checked = true;
+    const grid = h('ol', { class: 'photo-grid', 'aria-label': 'Foto' });
+    const count = h('span', { class: 'muted' });
+    const draw = () => {
+      grid.textContent = '';
+      count.textContent = photos.length ? `${photos.length} foto` : 'Belum ada foto';
+      photos.forEach((ph, i) => {
+        const prev = renderPhoto(ph, mode.value, 240, crop.checked); prev.setAttribute('aria-hidden', 'true');
+        const act = (label, ic, fn, dis) => h('button', { type: 'button', class: 'tt', title: label, 'aria-label': `${label} (foto ${i + 1})`, disabled: dis || null, html: icon(ic), onclick: () => { fn(); draw(); } });
+        grid.append(h('li', {}, prev, h('span', { class: 'photo-no' }, String(i + 1)),
+          h('div', { class: 'photo-tools' },
+            act('Geser ke kiri', 'left', () => photos.splice(i - 1, 0, ...photos.splice(i, 1)), i === 0),
+            act('Putar', 'rotr', () => { ph.rot = (ph.rot + 90) % 360; }),
+            act('Geser ke kanan', 'right', () => photos.splice(i + 1, 0, ...photos.splice(i, 1)), i === photos.length - 1),
+            act('Hapus', 'trash', () => photos.splice(i, 1)))));
+      });
+    };
+    const add = (camera) => photoInput(camera, async (files) => {
+      count.textContent = 'Memuat foto…';
+      for (const f of files) { try { photos.push(await loadPhoto(f)); } catch { toast(`${f.name} tidak bisa dibaca sebagai gambar.`, 'error'); } }
+      draw();
+    });
+    mode.addEventListener('change', draw); crop.addEventListener('change', draw);
+    body.append(
+      h('div', { class: 'btn-row photo-add' },
+        h('button', { type: 'button', class: 'btn primary', id: 'photoCamera', onclick: () => add(true), html: icon('camera') + '<span>Ambil foto</span>' }),
+        h('button', { type: 'button', class: 'btn', id: 'photoGallery', onclick: () => add(false), html: icon('image') + '<span>Dari galeri</span>' }),
+        count),
+      grid,
+      h('label', { class: 'check' }, crop, 'Potong otomatis ke tepi kertas'),
+      fld('Mode warna', mode),
+      h('div', { class: 'grid2' }, fld('Ukuran kertas', size), fld('Margin', margin)),
+      ...(hasDoc ? [fld('Hasil', target)] : []));
+    draw();
+    // On a phone, open the camera straight away: this click is still the user's tap.
+    if (matchMedia('(pointer: coarse)').matches) add(true);
+    return () => {
+      if (!photos.length) throw new Error('Ambil atau pilih minimal satu foto.');
+      return { mode: mode.value, crop: crop.checked, size: size.value, margin: Number(margin.value), target: hasDoc ? target.value : 'new' };
+    };
+  }, 'Buat PDF');
+  if (!v) return;
+  if (v.target === 'new' && S.dirty && !confirm('Perubahan pada dokumen ini belum disimpan. Tetap buat dokumen baru?')) return;
+  busy('Memproses foto…'); await nextFrame();
+  try {
+    const bytes = await photosToPdf(photos, v, (i, n) => { $('#busyMsg').textContent = `Memproses foto ${i} dari ${n}…`; });
+    const stamp = new Date(); const p2 = (n) => String(n).padStart(2, '0');
+    const name = `pindaian-${stamp.getFullYear()}${p2(stamp.getMonth() + 1)}${p2(stamp.getDate())}-${p2(stamp.getHours())}${p2(stamp.getMinutes())}.pdf`;
+    if (v.target === 'append') {
+      const si = await loadSource(name, bytes); busy(false);
+      await insertEntriesAt(entriesFor(si), S.pages.length, 'kamera');
+    } else {
+      busy(false); await openDocument(name, bytes); // also suggests OCR, since the pages are images
+    }
+  } catch (e) { console.error(e); toast('Gagal membuat PDF dari foto: ' + e.message, 'error'); }
+  finally { busy(false); }
+}
+
 // ---------- compress ----------
 const COMPRESS_LEVELS = {
   lossless: { label: 'Tanpa kehilangan kualitas: rapikan struktur saja', dpi: 0 },
@@ -2056,10 +2250,10 @@ function gotoHit(i) {
 
 // ---------- inspector ----------
 const INSP_TABS = [['props', 'Properti'], ['search', 'Cari'], ['comments', 'Komentar'], ['forms', 'Formulir']];
-function showInspector(tab) { S.inspTab = tab; refreshInspector(); if (tab === 'search') setTimeout(() => { const i = $('#searchInput'); if (i) { i.focus(); i.select(); } }, 0); }
+function showInspector(tab) { S.inspTab = tab; $('.inspector').classList.add('open'); refreshInspector(); if (tab === 'search') setTimeout(() => { const i = $('#searchInput'); if (i) { i.focus(); i.select(); } }, 0); }
 function refreshInspector() {
   const tabs = $('#inspTabs'); tabs.textContent = '';
-  for (const [k, l] of INSP_TABS) tabs.append(h('button', { role: 'tab', 'aria-selected': S.inspTab === k ? 'true' : 'false', onclick: () => showInspector(k) }, l));
+  for (const [k, l] of INSP_TABS) tabs.append(h('button', { role: 'tab', 'aria-selected': S.inspTab === k ? 'true' : 'false', onclick: () => { if (S.inspTab === k && $('.inspector').classList.contains('open')) { $('.inspector').classList.remove('open'); refreshInspector(); } else showInspector(k); } }, l));
   const body = $('#inspBody'); body.textContent = '';
   if (S.inspTab === 'props') propsPanel(body);
   else if (S.inspTab === 'search') searchPanel(body);
@@ -2246,6 +2440,7 @@ const RIBBON = {
     ['Temukan', [{ a: 'find', l: 'Cari teks', i: 'search' }]],
     ['Ekspor', [{ a: 'exportPng', l: 'Halaman ke PNG', i: 'png' }, { a: 'exportTxt', l: 'Teks ke TXT', i: 'txt' }]],
     ['Ukuran', [{ a: 'compress', l: 'Kompres PDF', i: 'compress' }]],
+    ['Buat', [{ a: 'photo', l: 'Foto ke PDF', i: 'camera', always: true }]],
   ],
   edit: [
     ['Konten', [{ t: 'edittext', l: 'Edit teks', i: 'edittext' }, { t: 'text', l: 'Tambah teks', i: 'text' }, { a: 'pickImage', l: 'Sisipkan gambar', i: 'image' }, { t: 'whiteout', l: 'Tutup putih', i: 'whiteout' }]],
@@ -2260,7 +2455,7 @@ const RIBBON = {
   ],
   pages: [
     ['Tampilan', [{ a: 'organizer', l: 'Atur halaman', i: 'grid', on: () => S.organizer }]],
-    ['Sisipkan', [{ a: 'insertPages', l: 'Sisipkan…', i: 'insert' }, { a: 'blank', l: 'Halaman kosong', i: 'blank' }, { a: 'merge', l: 'Gabung PDF…', i: 'merge' }]],
+    ['Sisipkan', [{ a: 'insertPages', l: 'Sisipkan…', i: 'insert' }, { a: 'blank', l: 'Halaman kosong', i: 'blank' }, { a: 'merge', l: 'Gabung PDF…', i: 'merge' }, { a: 'photo', l: 'Dari kamera', i: 'camera', always: true }]],
     ['Atur', [{ a: 'rotL', l: 'Putar kiri', i: 'rotl' }, { a: 'rotR', l: 'Putar kanan', i: 'rotr' }, { a: 'movePages', l: 'Pindahkan…', i: 'move' }, { a: 'dupPages', l: 'Duplikat', i: 'dup' }]],
     ['Hapus & ganti', [{ a: 'delPagesDlg', l: 'Hapus…', i: 'trash' }, { a: 'replacePages', l: 'Ganti…', i: 'replace' }]],
     ['Keluarkan', [{ a: 'extract', l: 'Ekstrak…', i: 'extract' }, { a: 'split', l: 'Pisahkan…', i: 'split' }]],
@@ -2284,7 +2479,7 @@ const ACTIONS = {
   organizer: () => toggleOrganizer(), insertPages: () => insertPagesDialog(), merge: mergeDialog, movePages: movePagesDialog,
   delPagesDlg: deletePagesDialog, replacePages: replacePagesDialog,
   redactSearch: redactSearchDialog, watermark: watermarkDialog, headerFooter: headerFooterDialog,
-  forms: () => showInspector('forms'), flatten: flattenForms, props: propsDialog, ocr: ocrDialog, compress: compressDialog,
+  forms: () => showInspector('forms'), flatten: flattenForms, props: propsDialog, ocr: ocrDialog, compress: compressDialog, photo: photoDialog,
 };
 function renderRibbon() {
   const tabs = $('#tabs'); tabs.textContent = '';
@@ -2294,7 +2489,7 @@ function renderRibbon() {
   for (const [label, items] of RIBBON[S.tab]) {
     const g = h('div', { class: 'rgroup' }, h('div', { class: 'items' }, items.map((it) => {
       const active = (it.t && it.t === S.tool) || (it.on && it.on());
-      const b = h('button', { class: 'rbtn' + (active ? ' active' : ''), title: it.l, disabled: !hasDoc, 'aria-pressed': it.on ? String(!!active) : null, html: icon(it.i) });
+      const b = h('button', { class: 'rbtn' + (active ? ' active' : ''), title: it.l, disabled: !hasDoc && !it.always, 'aria-pressed': it.on ? String(!!active) : null, html: icon(it.i) });
       b.append(h('span', {}, it.l));
       if (it.t) { b.dataset.tool = it.t; b.addEventListener('click', () => setTool(it.t)); }
       else b.addEventListener('click', () => ACTIONS[it.a]());
@@ -2355,6 +2550,7 @@ function wire() {
   $('#btnOpen').addEventListener('click', () => $('#fileOpen').click());
   $('#btnNew').addEventListener('click', newDocument);
   $('#emptyNew').addEventListener('click', newDocument);
+  $('#emptyPhoto').addEventListener('click', photoDialog);
   $('#emptyMerge').addEventListener('click', mergeDialog);
   $('#emptyOpen').addEventListener('click', () => $('#fileOpen').click());
   $('#emptySample').addEventListener('click', async () => { busy('Membuat dokumen contoh…'); try { const b = await makeSample(); await openDocument('contoh-pena.pdf', new Uint8Array(b)); } catch (e) { busy(false); toast(e.message, 'error'); } });
