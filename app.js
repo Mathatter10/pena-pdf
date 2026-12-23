@@ -3,6 +3,7 @@
 const {
   PDFDocument, rgb, degrees, StandardFonts, LineCapStyle, BlendMode, PDFHexString, PDFString,
   pushGraphicsState, popGraphicsState, setTextRenderingMode, TextRenderingMode,
+  PDFName, PDFDict, PDFArray, PDFRef, PDFRawStream, PDFNumber, decodePDFRawStream,
 } = PDFLib;
 let lastMissingFonts = new Set();
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -82,6 +83,7 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   png: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M12 8v8M8.5 12.5 12 16l3.5-3.5"/>',
   txt: '<path d="M6 3h8l4 4v14H6z"/><path d="M9 11h6M9 14h6M9 17h4"/>',
+  compress: '<path d="M6 3h8l4 4v14H6z"/><path d="M12 7v4M10 9l2 2 2-2M12 18v-4M10 16l2-2 2 2"/>',
   comments: '<path d="M4 5h16v11H9l-5 4z"/>',
   ocr: '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M8 9h8M8 12h8M8 15h5"/>',
   grid: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
@@ -1149,6 +1151,15 @@ async function buildPdf(entries, progress) {
     return fonts.get(key);
   };
   const ctx = { font, fontFor, imgs };
+  // Copy each source's pages in one call: one copier shares fonts and images between
+  // pages instead of duplicating them for every page.
+  const copied = new Map();
+  const copyable = (p) => !p.blank && !S.sources[p.src].raster && !p.annots.some((a) => a.type === 'redact');
+  for (const src of new Set(entries.filter(copyable).map((p) => p.src))) {
+    const d = await PDFDocument.load(S.sources[src].bytes, { ignoreEncryption: true, updateMetadata: false }); libDocs.set(src, d);
+    const idxs = [...new Set(entries.filter((p) => copyable(p) && p.src === src).map((p) => p.idx))];
+    (await out.copyPages(d, idxs)).forEach((pg, i) => copied.set(src + ':' + idxs[i], pg));
+  }
   for (let n = 0; n < entries.length; n++) {
     const p = entries[n]; if (progress) progress(n + 1, entries.length);
     const { view, rot } = geom(p);
@@ -1157,9 +1168,10 @@ async function buildPdf(entries, progress) {
     if (p.blank) page = out.addPage([p.blank.w, p.blank.h]);
     else if (redacts.length || S.sources[p.src].raster) page = await rasterPage(out, p, redacts, view);
     else {
-      let d = libDocs.get(p.src);
-      if (!d) { d = await PDFDocument.load(S.sources[p.src].bytes, { ignoreEncryption: true, updateMetadata: false }); libDocs.set(p.src, d); }
-      const [cp] = await out.copyPages(d, [p.idx]); page = out.addPage(cp);
+      const key = p.src + ':' + p.idx; let cp = copied.get(key);
+      if (cp) copied.delete(key); // a page used twice (duplicate) needs its own copy
+      else [cp] = await out.copyPages(libDocs.get(p.src), [p.idx]);
+      page = out.addPage(cp);
     }
     page.setRotation(degrees((((rot + p.rot) % 360) + 360) % 360));
     for (const a of p.annots) await drawAnnotPdf(out, page, a, ctx);
@@ -1282,6 +1294,208 @@ async function save() {
     if (lastMissingFonts.size) toast(`PDF disimpan, tetapi font ${[...lastMissingFonts].join(', ')} tidak tersedia dan diganti font standar.`, 'error');
     else toast('PDF disimpan.');
   } catch (e) { console.error(e); toast('Gagal menyimpan: ' + e.message, 'error'); }
+  finally { busy(false); }
+}
+
+// ---------- compress ----------
+const COMPRESS_LEVELS = {
+  lossless: { label: 'Tanpa kehilangan kualitas: rapikan struktur saja', dpi: 0 },
+  medium: { label: 'Seimbang: gambar maks. 150 DPI, JPEG 75%', dpi: 150, q: 0.75 },
+  strong: { label: 'Ukuran terkecil: gambar maks. 96 DPI, JPEG 55%', dpi: 96, q: 0.55 },
+};
+const PN = (n) => PDFName.of(n);
+const DECODABLE = new Set(['FlateDecode', 'LZWDecode', 'ASCII85Decode', 'ASCIIHexDecode', 'RunLengthDecode']);
+const fmtBytes = (n) => n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' MB';
+const nameOf = (o) => (o instanceof PDFName ? o.decodeText() : '');
+const numOf = (d, k, def) => { const v = d && d.lookup(PN(k)); return v instanceof PDFNumber ? v.asNumber() : def; };
+function filtersOf(dict) {
+  const f = dict.lookup(PN('Filter'));
+  if (f instanceof PDFName) return [f.decodeText()];
+  if (f instanceof PDFArray) return f.asArray().map(nameOf);
+  return [];
+}
+function lastDecodeParms(dict) {
+  const p = dict.lookup(PN('DecodeParms'));
+  if (p instanceof PDFDict) return p;
+  if (p instanceof PDFArray) { for (let i = p.size() - 1; i >= 0; i--) { const v = p.lookup(i); if (v instanceof PDFDict) return v; } }
+  return null;
+}
+function colorComps(cs) {
+  if (cs instanceof PDFName) return { DeviceRGB: 3, DeviceGray: 1, CalRGB: 3, CalGray: 1 }[cs.decodeText()] || 0;
+  if (cs instanceof PDFArray) {
+    const k = nameOf(cs.lookup(0));
+    if (k === 'CalRGB') return 3;
+    if (k === 'CalGray') return 1;
+    if (k === 'ICCBased') { const st = cs.lookup(1); const n = st && st.dict ? numOf(st.dict, 'N', 0) : 0; return n === 1 || n === 3 ? n : 0; }
+  }
+  return 0; // CMYK, Indexed, Separation, Lab…: left unchanged
+}
+// Undo PNG predictors (Predictor 10–15) of a decoded Flate/LZW stream.
+function unpredictPng(data, colors, bpc, cols) {
+  const bpp = Math.max(1, Math.ceil(colors * bpc / 8)), row = Math.ceil(colors * bpc * cols / 8);
+  const rows = Math.floor(data.length / (row + 1)); const out = new Uint8Array(rows * row);
+  let prev = new Uint8Array(row);
+  for (let r = 0; r < rows; r++) {
+    const t = data[r * (row + 1)], src = data.subarray(r * (row + 1) + 1, (r + 1) * (row + 1)), cur = out.subarray(r * row, (r + 1) * row);
+    for (let i = 0; i < row; i++) {
+      const a = i >= bpp ? cur[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0; let x = src[i];
+      if (t === 1) x += a; else if (t === 2) x += b; else if (t === 3) x += (a + b) >> 1;
+      else if (t === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); x += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; } else if (t !== 0) return null;
+      cur[i] = x & 255;
+    }
+    prev = cur;
+  }
+  return out;
+}
+async function deflate(bytes) {
+  const s = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+// Image XObjects used by each page (also inside form XObjects), with the page's longest side in inches.
+function collectImages(doc) {
+  const ctx = doc.context, found = new Map();
+  const walk = (res, inches, depth, seen) => {
+    if (!(res instanceof PDFDict) || depth > 5) return;
+    const xo = res.lookup(PN('XObject')); if (!(xo instanceof PDFDict)) return;
+    for (const [, ref] of xo.entries()) {
+      if (!(ref instanceof PDFRef)) continue;
+      const obj = ctx.lookup(ref); if (!(obj instanceof PDFRawStream)) continue;
+      const sub = nameOf(obj.dict.lookup(PN('Subtype')));
+      if (sub === 'Image') found.set(ref, Math.max(found.get(ref) || 0, inches));
+      else if (sub === 'Form' && !seen.has(ref)) { seen.add(ref); walk(obj.dict.lookup(PN('Resources')), inches, depth + 1, seen); }
+    }
+  };
+  for (const page of doc.getPages()) { const { width, height } = page.getSize(); walk(page.node.Resources(), Math.max(width, height) / 72, 0, new Set()); }
+  return found;
+}
+// Re-encode one image as a JPEG no larger than `dpi` at full-page size. Returns bytes saved (0 = unchanged).
+async function recompressImage(ctx, ref, inches, lv) {
+  const s = ctx.lookup(ref); const d = s.dict;
+  const im = d.lookup(PN('ImageMask'));
+  if ((im && im.asBoolean && im.asBoolean()) || d.lookup(PN('Mask')) || d.lookup(PN('Decode'))) return 0;
+  const w = numOf(d, 'Width', 0), ht = numOf(d, 'Height', 0), bpc = numOf(d, 'BitsPerComponent', 8);
+  const comps = colorComps(d.lookup(PN('ColorSpace')));
+  if (!comps || !w || !ht || w * ht > 30e6) return 0;
+  const filters = filtersOf(d);
+  const scale = Math.min(1, Math.round(inches * lv.dpi) / Math.max(w, ht));
+  const tw = Math.max(1, Math.round(w * scale)), th = Math.max(1, Math.round(ht * scale));
+  const opts = { resizeWidth: tw, resizeHeight: th, resizeQuality: 'high' };
+  let bmp;
+  if (filters.length === 1 && filters[0] === 'DCTDecode') {
+    bmp = await createImageBitmap(new Blob([s.contents], { type: 'image/jpeg' }), opts);
+  } else if (filters.every((f) => DECODABLE.has(f)) && bpc === 8) {
+    let raw = filters.length ? decodePDFRawStream(s).decode() : s.contents;
+    const parms = lastDecodeParms(d); const pred = numOf(parms, 'Predictor', 1);
+    if (pred >= 10) raw = unpredictPng(raw, numOf(parms, 'Colors', 1), numOf(parms, 'BitsPerComponent', 8), numOf(parms, 'Columns', 1));
+    else if (pred !== 1) return 0;
+    if (!raw || raw.length < w * ht * comps) return 0;
+    const id = new ImageData(w, ht); const px = id.data;
+    for (let i = 0, j = 0, o = 0; i < w * ht; i++, j += comps, o += 4) {
+      if (comps === 1) px[o] = px[o + 1] = px[o + 2] = raw[j]; else { px[o] = raw[j]; px[o + 1] = raw[j + 1]; px[o + 2] = raw[j + 2]; }
+      px[o + 3] = 255;
+    }
+    bmp = await createImageBitmap(id, opts);
+  } else return 0;
+  const c = document.createElement('canvas'); c.width = tw; c.height = th;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, tw, th); g.drawImage(bmp, 0, 0); bmp.close();
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', lv.q));
+  const jpg = new Uint8Array(await blob.arrayBuffer());
+  if (jpg.length >= s.contents.length * 0.9) return 0; // not worth the quality loss
+  const ns = ctx.stream(jpg, { Type: 'XObject', Subtype: 'Image', Width: tw, Height: th, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'DCTDecode' });
+  for (const k of ['SMask', 'Intent', 'Interpolate']) { const v = d.get(PN(k)); if (v) ns.dict.set(PN(k), v); }
+  ctx.assign(ref, ns);
+  return s.contents.length - jpg.length;
+}
+function replaceRefs(o, map) {
+  if (o instanceof PDFRef) return map.get(o) || o;
+  if (o instanceof PDFDict) { for (const [k, v] of o.entries()) { const n = replaceRefs(v, map); if (n !== v) o.set(k, n); } }
+  else if (o instanceof PDFArray) { for (let i = 0; i < o.size(); i++) { const v = o.get(i), n = replaceRefs(v, map); if (n !== v) o.set(i, n); } }
+  else if (o instanceof PDFRawStream) replaceRefs(o.dict, map);
+  return o;
+}
+// Merge byte-identical streams (fonts, images, … repeated across merged files).
+function dedupeStreams(ctx) {
+  let merged = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const seen = new Map(), map = new Map();
+    for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFRawStream) || obj.contents.length < 64) continue;
+      const b = obj.contents; let hsh = 2166136261;
+      for (let i = 0; i < b.length; i += 7) hsh = Math.imul(hsh ^ b[i], 16777619);
+      const key = obj.dict.toString() + '|' + b.length + '|' + hsh;
+      const prev = seen.get(key);
+      if (prev && ctx.lookup(prev).contents.every((x, i) => x === b[i])) map.set(ref, prev); else if (!prev) seen.set(key, ref);
+    }
+    if (!map.size) break;
+    for (const [, obj] of ctx.enumerateIndirectObjects()) replaceRefs(obj, map);
+    for (const v of Object.values(ctx.trailerInfo)) if (v) replaceRefs(v, map);
+    for (const r of map.keys()) ctx.delete(r);
+    merged += map.size;
+  }
+  return merged;
+}
+// Delete objects not reachable from the trailer.
+function dropUnreachable(ctx) {
+  const live = new Set(), stack = Object.values(ctx.trailerInfo).filter(Boolean);
+  while (stack.length) {
+    let o = stack.pop();
+    if (o instanceof PDFRef) { if (live.has(o)) continue; live.add(o); o = ctx.lookup(o); }
+    if (o instanceof PDFRawStream) o = o.dict;
+    if (o instanceof PDFDict) for (const [, v] of o.entries()) stack.push(v);
+    else if (o instanceof PDFArray) stack.push(...o.asArray());
+  }
+  let n = 0; for (const [ref] of ctx.enumerateIndirectObjects()) if (!live.has(ref)) { ctx.delete(ref); n++; }
+  return n;
+}
+async function compressPdf(bytes, lv, progress) {
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const ctx = doc.context;
+  for (const page of doc.getPages()) for (const k of ['Thumb', 'PieceInfo']) page.node.delete(PN(k));
+  let images = 0;
+  if (lv.dpi) {
+    const found = [...collectImages(doc)];
+    for (let i = 0; i < found.length; i++) {
+      if (progress) progress(`Mengompres gambar ${i + 1} dari ${found.length}…`);
+      try { if (await recompressImage(ctx, found[i][0], found[i][1], lv)) images++; } catch (e) { console.warn('gambar dilewati', e); }
+    }
+  }
+  if (progress) progress('Merapikan struktur…');
+  const dups = dedupeStreams(ctx);
+  dropUnreachable(ctx);
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream) || obj.dict.get(PN('Filter')) || obj.contents.length < 256) continue;
+    if (nameOf(obj.dict.lookup(PN('Type'))) === 'Metadata') continue;
+    const z = await deflate(obj.contents);
+    if (z.length < obj.contents.length * 0.95) { obj.dict.set(PN('Filter'), PN('FlateDecode')); ctx.assign(ref, PDFRawStream.of(obj.dict, z)); }
+  }
+  return { bytes: await doc.save({ useObjectStreams: true }), images, dups };
+}
+async function compressDialog() {
+  if (!S.pages.length) return;
+  commitEditor();
+  const v = await formDialog('Kompres PDF', [
+    { key: 'level', label: 'Tingkat kompresi', type: 'select', value: 'medium', options: Object.entries(COMPRESS_LEVELS).map(([value, l]) => ({ value, label: l.label })) },
+  ], 'Kompres & simpan', 'Hasilnya diunduh sebagai file baru. Dokumen yang sedang dibuka tidak berubah. Teks, anotasi, dan hasil OCR tetap utuh; yang dikecilkan hanya gambar.');
+  if (!v) return;
+  const lv = COMPRESS_LEVELS[v.level];
+  const used = new Set(S.pages.flatMap((p) => p.annots.filter((a) => a.type === 'text' && SYS_FONTS[a.font]).map((a) => a.font)));
+  for (const key of used) await ensureFontFiles(key, false);
+  busy('Menyiapkan dokumen…'); await nextFrame();
+  try {
+    const built = await buildPdf(S.pages, (i, n) => { $('#busyMsg').textContent = `Menyiapkan halaman ${i} dari ${n}…`; });
+    const { bytes, images } = await compressPdf(built, lv, (m) => { $('#busyMsg').textContent = m; });
+    const srcs = [...new Set(S.pages.filter((p) => !p.blank).map((p) => p.src))];
+    const before = srcs.length === 1 && S.pages.every((p) => !p.blank) ? S.sources[srcs[0]].bytes.length : built.length;
+    const best = bytes.length < built.length ? bytes : built;
+    const pct = Math.round((1 - best.length / before) * 100);
+    const msg = pct > 0
+      ? `${fmtBytes(before)} → ${fmtBytes(best.length)}: ${pct}% lebih kecil${images ? `, ${images} gambar dikecilkan` : ''}.`
+      : `Hasil ${fmtBytes(best.length)}. File ini sudah ringkas, tidak bisa dikecilkan lagi${lv.dpi ? '' : '; coba tingkat Seimbang'}.`;
+    busy(false);
+    // Download from a fresh click: after a long task the browser no longer counts the first click
+    // and may block the file as an unrequested download.
+    if (await formDialog('Kompresi selesai', [], 'Unduh PDF', msg)) { download(best, baseName() + '-kompres.pdf'); toast('PDF terkompres diunduh: ' + msg); }
+  } catch (e) { console.error(e); toast('Gagal mengompres: ' + e.message, 'error'); }
   finally { busy(false); }
 }
 
@@ -2031,6 +2245,7 @@ const RIBBON = {
     ['Tampilan', [{ a: 'zoomOut', l: 'Perkecil', i: 'zoomout' }, { a: 'zoomIn', l: 'Perbesar', i: 'zoomin' }, { a: 'fitWidth', l: 'Lebar penuh', i: 'fitw' }, { a: 'fitPage', l: 'Satu halaman', i: 'fitp' }]],
     ['Temukan', [{ a: 'find', l: 'Cari teks', i: 'search' }]],
     ['Ekspor', [{ a: 'exportPng', l: 'Halaman ke PNG', i: 'png' }, { a: 'exportTxt', l: 'Teks ke TXT', i: 'txt' }]],
+    ['Ukuran', [{ a: 'compress', l: 'Kompres PDF', i: 'compress' }]],
   ],
   edit: [
     ['Konten', [{ t: 'edittext', l: 'Edit teks', i: 'edittext' }, { t: 'text', l: 'Tambah teks', i: 'text' }, { a: 'pickImage', l: 'Sisipkan gambar', i: 'image' }, { t: 'whiteout', l: 'Tutup putih', i: 'whiteout' }]],
@@ -2056,7 +2271,7 @@ const RIBBON = {
   ],
   doc: [
     ['Formulir', [{ a: 'forms', l: 'Isi formulir', i: 'form' }, { a: 'flatten', l: 'Ratakan formulir', i: 'flatten' }]],
-    ['Info', [{ a: 'props', l: 'Properti', i: 'info' }]],
+    ['Info', [{ a: 'props', l: 'Properti', i: 'info' }, { a: 'compress', l: 'Kompres PDF', i: 'compress' }]],
   ],
 };
 const TABS = [['home', 'Beranda'], ['edit', 'Edit'], ['review', 'Tinjau'], ['pages', 'Halaman'], ['protect', 'Lindungi'], ['doc', 'Dokumen']];
@@ -2069,7 +2284,7 @@ const ACTIONS = {
   organizer: () => toggleOrganizer(), insertPages: () => insertPagesDialog(), merge: mergeDialog, movePages: movePagesDialog,
   delPagesDlg: deletePagesDialog, replacePages: replacePagesDialog,
   redactSearch: redactSearchDialog, watermark: watermarkDialog, headerFooter: headerFooterDialog,
-  forms: () => showInspector('forms'), flatten: flattenForms, props: propsDialog, ocr: ocrDialog,
+  forms: () => showInspector('forms'), flatten: flattenForms, props: propsDialog, ocr: ocrDialog, compress: compressDialog,
 };
 function renderRibbon() {
   const tabs = $('#tabs'); tabs.textContent = '';

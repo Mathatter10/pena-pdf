@@ -33,6 +33,20 @@ Selain tiga font standar PDF (Helvetica, Times, Courier), teks bisa memakai **Ar
 
 File font disimpan di cache browser (IndexedDB) dan disematkan sebagai subset saat PDF disimpan, termasuk karakter di luar WinAnsi seperti `€`. Edit teks juga mengenali Arial/Bookman pada PDF asli setelah fontnya dimuat. Bila font tidak tersedia saat menyimpan, teks diganti Helvetica/Times dan aplikasi memberi peringatan.
 
+## Kompres PDF
+
+Beranda → Kompres PDF (juga ada di tab Dokumen). Hasilnya diunduh sebagai `…-kompres.pdf`; dokumen yang sedang dibuka tidak berubah. Ada tiga tingkat:
+
+| Tingkat | Yang dilakukan |
+|---|---|
+| Tanpa kehilangan kualitas | Menggabungkan stream yang identik (misalnya font atau gambar yang sama dari PDF yang digabung), membuang objek yang tidak terpakai dan thumbnail tersemat, serta mengompres stream yang belum terkompres. |
+| Seimbang | Semua di atas, ditambah gambar diperkecil menjadi maks. 150 DPI (dihitung terhadap ukuran halaman) dan disimpan ulang sebagai JPEG 75%. |
+| Ukuran terkecil | Gambar maks. 96 DPI, JPEG 55%. |
+
+Teks, font, anotasi, formulir, dan lapisan OCR tidak disentuh, jadi teks tetap bisa dicari dan disalin. Gambar CMYK, berwarna indeks, atau bermasker dibiarkan apa adanya. Gambar hanya diganti bila hasilnya minimal 10% lebih kecil. Contoh hasil uji: PDF 6,3 MB berisi foto menjadi 723 KB (Seimbang) atau 258 KB (Ukuran terkecil).
+
+Simpan biasa juga lebih hemat sekarang: halaman dari satu file disalin sekaligus, sehingga font dan gambar yang dipakai di banyak halaman hanya disimpan sekali.
+
 ## Menaruh online
 
 Aplikasi ini 100% client-side. PDF pengguna tidak pernah dikirim ke server. `dist/` berisi Content Security Policy dengan `connect-src 'self'`, sehingga browser sendiri menolak koneksi ke server lain.
