@@ -83,6 +83,7 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   png: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M12 8v8M8.5 12.5 12 16l3.5-3.5"/>',
   txt: '<path d="M6 3h8l4 4v14H6z"/><path d="M9 11h6M9 14h6M9 17h4"/>',
+  crop: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   left: '<path d="M15 5 8 12l7 7"/>',
   right: '<path d="m9 5 7 7-7 7"/>',
@@ -1315,41 +1316,200 @@ async function loadPhoto(file) {
     const k = Math.min(1, PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight));
     const c = h('canvas', { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return { id: uid(), canvas: c, rot: 0, name: file.name, crop: findPaper(c) };
+    const ks = Math.min(1, 640 / Math.max(c.width, c.height)); // small copy for previews
+    const small = h('canvas', { width: Math.round(c.width * ks), height: Math.round(c.height * ks) });
+    small.getContext('2d').drawImage(c, 0, 0, small.width, small.height);
+    return { id: uid(), canvas: c, small, rot: 0, name: file.name, quad: findQuad(c) };
   } finally { URL.revokeObjectURL(url); }
 }
-// The sheet of paper in a photo: the bright region found by an Otsu threshold on a small copy,
-// taken as the longest run of mostly-bright rows, then of mostly-bright columns within them.
-// Returns null when no clear sheet stands out from its surroundings.
-function findPaper(src) {
+// Corners are ordered top-left, top-right, bottom-right, bottom-left, in pixels of ph.canvas.
+const fullQuad = (c) => [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]];
+function isConvex(q) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const [a, b, c] = [q[i], q[(i + 1) % 4], q[(i + 2) % 4]];
+    const z = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(z) < 1e-6) return false;
+    if (sign && Math.sign(z) !== sign) return false; sign = Math.sign(z);
+  }
+  return true;
+}
+// The sheet of paper: the largest bright region after an Otsu threshold on a small copy. Its corners
+// are the region's extreme points along the two diagonals. Null when no clear sheet stands out.
+function findQuad(src) {
   const k = Math.min(1, 320 / Math.max(src.width, src.height)); const w = Math.max(1, Math.round(src.width * k)), ht = Math.max(1, Math.round(src.height * k));
   const c = h('canvas', { width: w, height: ht }); const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, w, ht);
-  const d = g.getImageData(0, 0, w, ht).data; const lum = new Uint8Array(w * ht); const hist = new Array(256).fill(0);
-  for (let i = 0; i < w * ht; i++) { const l = (0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]) | 0; lum[i] = l; hist[l]++; }
+  const d = g.getImageData(0, 0, w, ht).data; const N = w * ht; const lum = new Uint8Array(N); const hist = new Array(256).fill(0);
+  for (let i = 0; i < N; i++) { const l = (0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]) | 0; lum[i] = l; hist[l]++; }
   let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
   let sb = 0, wb = 0, best = 0, t = 128;
-  for (let i = 0; i < 256; i++) { wb += hist[i]; if (!wb) continue; const wf = w * ht - wb; if (!wf) break; sb += i * hist[i];
+  for (let i = 0; i < 256; i++) { wb += hist[i]; if (!wb) continue; const wf = N - wb; if (!wf) break; sb += i * hist[i];
     const mb = sb / wb, mf = (sum - sb) / wf, v = wb * wf * (mb - mf) ** 2; if (v > best) { best = v; t = i; } }
-  const run = (n, frac) => { let bs = 0, bl = 0, s0 = -1; for (let i = 0; i <= n; i++) { if (i < n && frac(i) > 0.5) { if (s0 < 0) s0 = i; } else if (s0 >= 0) { if (i - s0 > bl) { bl = i - s0; bs = s0; } s0 = -1; } } return [bs, bl]; };
-  const [y0, yl] = run(ht, (y) => { let n = 0; for (let x = 0; x < w; x++) n += lum[y * w + x] > t; return n / w; });
-  if (!yl) return null;
-  const [x0, xl] = run(w, (x) => { let n = 0; for (let y = y0; y < y0 + yl; y++) n += lum[y * w + x] > t; return n / yl; });
-  const area = (xl * yl) / (w * ht);
-  if (!xl || area < 0.2 || area > 0.93) return null;
-  const ix = xl * 0.015, iy = yl * 0.015; // trim the slivers of table left by a slightly turned sheet
-  return { x: (x0 + ix) / k, y: (y0 + iy) / k, w: (xl - 2 * ix) / k, h: (yl - 2 * iy) / k };
+  // largest 4-connected bright component
+  const label = new Int32Array(N); const queue = new Int32Array(N); let bestId = 0, bestSize = 0, id = 0;
+  for (let s = 0; s < N; s++) {
+    if (label[s] || lum[s] <= t) continue;
+    id++; let head = 0, tail = 0; queue[tail++] = s; label[s] = id;
+    while (head < tail) {
+      const p = queue[head++]; const x = p % w;
+      for (const q of [p - w, p + w, x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1]) if (q >= 0 && q < N && !label[q] && lum[q] > t) { label[q] = id; queue[tail++] = q; }
+    }
+    if (tail > bestSize) { bestSize = tail; bestId = id; }
+  }
+  if (bestSize < N * 0.15 || bestSize > N * 0.97) return null;
+  let tl = [0, 0, Infinity], tr = [0, 0, -Infinity], br = [0, 0, -Infinity], bl = [0, 0, Infinity], cx = 0, cy = 0;
+  for (let p = 0; p < N; p++) {
+    if (label[p] !== bestId) continue;
+    const x = p % w, y = (p / w) | 0; cx += x; cy += y;
+    if (x + y < tl[2]) tl = [x, y, x + y];
+    if (x + y > br[2]) br = [x + 1, y + 1, x + y];
+    if (x - y > tr[2]) tr = [x + 1, y, x - y];
+    if (x - y < bl[2]) bl = [x, y + 1, x - y];
+  }
+  cx /= bestSize; cy /= bestSize;
+  // pull each corner 0.6% toward the middle so no strip of table is left at the edge
+  const q = [tl, tr, br, bl].map(([x, y]) => [(x + (cx - x) * 0.006) / k, (y + (cy - y) * 0.006) / k]);
+  return isConvex(q) ? q : null;
 }
-// The photo cropped, rotated and scaled so its longest side is at most `max` pixels, with the colour mode applied.
+// Projective map from the unit square to the quad (Heckbert): (u,v) in [0,1]² → (x,y).
+function squareToQuad(q) {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q;
+  const dx3 = x0 - x1 + x2 - x3, dy3 = y0 - y1 + y2 - y3;
+  let a, b, c, d, e, f, g = 0, hh = 0;
+  if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) { a = x1 - x0; b = x3 - x0; c = x0; d = y1 - y0; e = y3 - y0; f = y0; }
+  else {
+    const dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2; const den = dx1 * dy2 - dx2 * dy1;
+    g = (dx3 * dy2 - dx2 * dy3) / den; hh = (dx1 * dy3 - dx3 * dy1) / den;
+    a = x1 - x0 + g * x1; b = x3 - x0 + hh * x3; c = x0; d = y1 - y0 + g * y1; e = y3 - y0 + hh * y3; f = y0;
+  }
+  return (u, v) => { const z = g * u + hh * v + 1; return [(a * u + b * v + c) / z, (d * u + e * v + f) / z]; };
+}
+// The quad straightened into a rectangle as wide as its longer horizontal edge and as tall as its
+// longer vertical edge, scaled so the longest side is at most `max`. Bilinear sampling.
+function warpQuad(src, q, max) {
+  const dist = (p, r) => Math.hypot(p[0] - r[0], p[1] - r[1]);
+  let W = Math.max(dist(q[0], q[1]), dist(q[3], q[2])), H = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
+  const k = Math.min(1, max / Math.max(W, H)); W = Math.max(1, Math.round(W * k)); H = Math.max(1, Math.round(H * k));
+  const sw = src.width, sh = src.height; const sd = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
+  const map = squareToQuad(q); const out = new ImageData(W, H); const o = out.data;
+  for (let j = 0; j < H; j++) {
+    const v = (j + 0.5) / H;
+    for (let i = 0; i < W; i++) {
+      let [x, y] = map((i + 0.5) / W, v); x = clamp(x - 0.5, 0, sw - 1.001); y = clamp(y - 0.5, 0, sh - 1.001);
+      const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0; const p = (y0 * sw + x0) * 4, pd = p + sw * 4; const t = (j * W + i) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        const top = sd[p + ch] + (sd[p + 4 + ch] - sd[p + ch]) * fx, bot = sd[pd + ch] + (sd[pd + 4 + ch] - sd[pd + ch]) * fx;
+        o[t + ch] = top + (bot - top) * fy;
+      }
+      o[t + 3] = 255;
+    }
+  }
+  const c = h('canvas', { width: W, height: H }); c.getContext('2d').putImageData(out, 0, 0);
+  return c;
+}
+// The photo straightened to its corners (when `crop`), rotated, scaled so its longest side is at most
+// `max` pixels, with the colour mode applied. Previews read the small copy.
 function renderPhoto(ph, mode, max, crop = true) {
-  const src = ph.canvas; const r = (crop && ph.crop) || { x: 0, y: 0, w: src.width, h: src.height };
-  const k = Math.min(1, max / Math.max(r.w, r.h));
-  const sw = Math.round(r.w * k), sh = Math.round(r.h * k); const turn = ph.rot % 180 !== 0;
-  const c = h('canvas', { width: turn ? sh : sw, height: turn ? sw : sh });
+  const src = max <= 700 ? ph.small : ph.canvas; const s = src.width / ph.canvas.width;
+  let base;
+  if (crop && ph.quad) base = warpQuad(src, ph.quad.map(([x, y]) => [x * s, y * s]), max);
+  else {
+    const k = Math.min(1, max / Math.max(src.width, src.height));
+    base = h('canvas', { width: Math.round(src.width * k), height: Math.round(src.height * k) });
+    base.getContext('2d').drawImage(src, 0, 0, base.width, base.height);
+  }
+  const turn = ph.rot % 180 !== 0;
+  const c = h('canvas', { width: turn ? base.height : base.width, height: turn ? base.width : base.height });
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.translate(c.width / 2, c.height / 2); g.rotate(ph.rot * Math.PI / 180); g.drawImage(src, r.x, r.y, r.w, r.h, -sw / 2, -sh / 2, sw, sh);
+  g.translate(c.width / 2, c.height / 2); g.rotate(ph.rot * Math.PI / 180); g.drawImage(base, -base.width / 2, -base.height / 2);
   g.setTransform(1, 0, 0, 1, 0, 0);
   if (mode !== 'color') enhancePhoto(c, mode);
   return c;
+}
+// Full-screen editor for the four paper corners. Resolves true when the user confirms.
+function editCorners(ph) {
+  return new Promise((res) => {
+    const src = ph.canvas; const W = src.width, H = src.height;
+    let quad = (ph.quad || fullQuad(src)).map((p) => p.slice());
+    const NAMES = ['kiri atas', 'kanan atas', 'kanan bawah', 'kiri bawah'];
+    const view = h('canvas', { class: 'corner-photo' });
+    const svg = sv('svg', { class: 'corner-svg' });
+    const shade = sv('path', { class: 'corner-shade', 'fill-rule': 'evenodd' });
+    const poly = sv('polygon', { class: 'corner-poly' });
+    svg.append(shade, poly);
+    const handles = quad.map((_, i) => {
+      const g = sv('g', { class: 'corner-handle', tabindex: '0', role: 'button', 'aria-label': `Sudut ${NAMES[i]}. Geser dengan tombol panah.` });
+      g.append(sv('circle', { r: 26, class: 'hit' }), sv('circle', { r: 12, class: 'dot' }));
+      svg.append(g); return g;
+    });
+    const loupe = h('canvas', { class: 'corner-loupe', width: 240, height: 240, hidden: true });
+    const stage = h('div', { class: 'corner-stage' }, view, svg, loupe);
+    const dlg = h('dialog', { class: 'corner-dlg', 'aria-label': 'Atur sudut kertas' });
+    let s = 1;
+    const msg = h('p', { class: 'corner-msg', role: 'alert' }); // toasts sit under this full-screen dialog
+    const finish = (ok) => { dlg.close(); dlg.remove(); removeEventListener('resize', layout); res(ok); };
+    const paint = () => {
+      const P = quad.map(([x, y]) => [x * s, y * s]);
+      const pts = P.map((p) => p.join(',')).join(' ');
+      poly.setAttribute('points', pts);
+      shade.setAttribute('d', `M0 0H${W * s}V${H * s}H0Z M${P.map((p) => p.join(' ')).join(' L')}Z`);
+      handles.forEach((g, i) => g.setAttribute('transform', `translate(${P[i][0]} ${P[i][1]})`));
+    };
+    function layout() {
+      const maxW = stage.parentElement.clientWidth, maxH = Math.max(200, innerHeight - 270);
+      s = Math.min(maxW / W, maxH / H);
+      const cw = Math.round(W * s), ch = Math.round(H * s); const dpr = devicePixelRatio || 1;
+      view.width = Math.round(cw * dpr); view.height = Math.round(ch * dpr); view.style.width = cw + 'px'; view.style.height = ch + 'px';
+      view.getContext('2d').drawImage(src, 0, 0, view.width, view.height);
+      stage.style.width = cw + 'px'; stage.style.height = ch + 'px';
+      svg.setAttribute('width', cw); svg.setAttribute('height', ch); svg.setAttribute('viewBox', `0 0 ${cw} ${ch}`);
+      paint();
+    }
+    const showLoupe = (i) => {
+      const [x, y] = quad[i]; const lg = loupe.getContext('2d');
+      const side = 40 / s; // the loupe (120 CSS px) shows 40 CSS px around the corner: 3× zoom
+      lg.fillStyle = '#222'; lg.fillRect(0, 0, 240, 240);
+      lg.drawImage(src, x - side / 2, y - side / 2, side, side, 0, 0, 240, 240);
+      lg.strokeStyle = '#c0461f'; lg.lineWidth = 3; lg.beginPath(); lg.moveTo(120, 96); lg.lineTo(120, 144); lg.moveTo(96, 120); lg.lineTo(144, 120); lg.stroke();
+      loupe.hidden = false; loupe.classList.toggle('right', x * s < stage.clientWidth / 2 && y * s < 150);
+    };
+    let active = -1;
+    stage.addEventListener('pointerdown', (e) => {
+      const r = stage.getBoundingClientRect(); const px = e.clientX - r.left, py = e.clientY - r.top;
+      let best = -1, bd = 44;
+      quad.forEach(([x, y], i) => { const dd = Math.hypot(x * s - px, y * s - py); if (dd < bd) { bd = dd; best = i; } });
+      if (best < 0) return;
+      active = best; stage.setPointerCapture(e.pointerId); handles[best].classList.add('active'); showLoupe(best);
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (active < 0) return;
+      const r = stage.getBoundingClientRect();
+      quad[active] = [clamp((e.clientX - r.left) / s, 0, W), clamp((e.clientY - r.top) / s, 0, H)];
+      paint(); showLoupe(active); msg.textContent = '';
+    });
+    const end = () => { if (active >= 0) handles[active].classList.remove('active'); active = -1; loupe.hidden = true; };
+    stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end);
+    handles.forEach((g, i) => g.addEventListener('keydown', (e) => {
+      const step = Math.max(W, H) * (e.shiftKey ? 0.02 : 0.004);
+      const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!dir) return;
+      e.preventDefault(); quad[i] = [clamp(quad[i][0] + dir[0] * step, 0, W), clamp(quad[i][1] + dir[1] * step, 0, H)]; paint();
+    }));
+    dlg.append(h('div', { class: 'corner-body' },
+      h('h2', {}, 'Atur sudut kertas'),
+      h('p', { class: 'muted' }, 'Geser keempat titik ke sudut kertas. Foto akan diluruskan sehingga hanya kertasnya yang menjadi halaman.'),
+      h('div', { class: 'corner-wrap' }, stage), msg,
+      h('div', { class: 'btn-row' },
+        h('button', { type: 'button', class: 'btn', onclick: () => { const q = findQuad(src); quad = q || fullQuad(src); paint(); msg.textContent = q ? '' : 'Tepi kertas tidak terdeteksi. Geser titik secara manual.'; } }, 'Deteksi otomatis'),
+        h('button', { type: 'button', class: 'btn', onclick: () => { quad = fullQuad(src); paint(); msg.textContent = ''; } }, 'Seluruh foto')),
+      h('div', { class: 'dlg-actions' },
+        h('button', { type: 'button', class: 'btn', onclick: () => finish(false) }, 'Batal'),
+        h('button', { type: 'button', class: 'btn primary', id: 'cornerDone', onclick: () => {
+          if (!isConvex(quad)) { msg.textContent = 'Keempat titik harus membentuk segi empat: kiri atas, kanan atas, kanan bawah, kiri bawah.'; return; }
+          ph.quad = quad; finish(true);
+        } }, 'Selesai'))));
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(false); });
+    document.body.append(dlg); dlg.showModal(); layout(); addEventListener('resize', layout);
+  });
 }
 // Document clean-up: estimate the paper colour on a coarse grid (bright pixels of each block), smooth it,
 // and divide every pixel by it. That removes shadows and uneven light and turns the paper white.
@@ -1441,10 +1601,14 @@ async function photoDialog() {
       count.textContent = photos.length ? `${photos.length} foto` : 'Belum ada foto';
       photos.forEach((ph, i) => {
         const prev = renderPhoto(ph, mode.value, 240, crop.checked); prev.setAttribute('aria-hidden', 'true');
-        const act = (label, ic, fn, dis) => h('button', { type: 'button', class: 'tt', title: label, 'aria-label': `${label} (foto ${i + 1})`, disabled: dis || null, html: icon(ic), onclick: () => { fn(); draw(); } });
-        grid.append(h('li', {}, prev, h('span', { class: 'photo-no' }, String(i + 1)),
+        const corners = async () => { if (await editCorners(ph)) { crop.checked = true; draw(); } };
+        const act = (label, ic, fn, dis) => h('button', { type: 'button', class: 'tt', title: label, 'aria-label': `${label} (foto ${i + 1})`, disabled: dis || null, html: icon(ic), onclick: async () => { await fn(); draw(); } });
+        grid.append(h('li', {},
+          h('button', { type: 'button', class: 'photo-prev', title: 'Atur sudut kertas', 'aria-label': `Atur sudut kertas foto ${i + 1}`, onclick: corners }, prev),
+          h('span', { class: 'photo-no' }, String(i + 1)),
           h('div', { class: 'photo-tools' },
             act('Geser ke kiri', 'left', () => photos.splice(i - 1, 0, ...photos.splice(i, 1)), i === 0),
+            act('Atur sudut', 'crop', corners),
             act('Putar', 'rotr', () => { ph.rot = (ph.rot + 90) % 360; }),
             act('Geser ke kanan', 'right', () => photos.splice(i + 1, 0, ...photos.splice(i, 1)), i === photos.length - 1),
             act('Hapus', 'trash', () => photos.splice(i, 1)))));
@@ -1462,7 +1626,8 @@ async function photoDialog() {
         h('button', { type: 'button', class: 'btn', id: 'photoGallery', onclick: () => add(false), html: icon('image') + '<span>Dari galeri</span>' }),
         count),
       grid,
-      h('label', { class: 'check' }, crop, 'Potong otomatis ke tepi kertas'),
+      h('p', { class: 'muted photo-hint' }, 'Ketuk foto untuk menggeser titik sudut kertas.'),
+      h('label', { class: 'check' }, crop, 'Luruskan & potong ke tepi kertas'),
       fld('Mode warna', mode),
       h('div', { class: 'grid2' }, fld('Ukuran kertas', size), fld('Margin', margin)),
       ...(hasDoc ? [fld('Hasil', target)] : []));

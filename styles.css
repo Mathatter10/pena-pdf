@@ -15,6 +15,8 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
+/* no double-tap zoom: taps register at once, and a quick tap after a drag is not swallowed */
+html { touch-action: manipulation; }
 body {
   margin: 0;
   display: grid;
@@ -303,6 +305,33 @@ dialog::backdrop { background: rgba(24,34,43,.45); }
 .photo-tools .tt:hover:not(:disabled) { background: var(--panel-2); }
 .photo-tools .tt:disabled { opacity: .35; cursor: default; }
 
+.photo-grid:empty + .photo-hint { display: none; }
+.photo-hint { margin: -6px 0 12px; font-size: 12px; }
+.photo-prev { padding: 0; border: 0; background: none; cursor: pointer; border-radius: 4px; display: block; }
+
+/* Corner editor */
+.corner-dlg { width: min(760px, 96vw); max-width: none; max-height: 98dvh; }
+.corner-body { padding: 16px 18px 14px; }
+.corner-body h2 { margin: 0 0 4px; font-size: 17px; }
+.corner-body > p { margin: 0 0 10px; }
+.corner-wrap { display: flex; justify-content: center; background: #1d232a; border-radius: 8px; padding: 0; overflow: hidden; }
+.corner-stage { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; }
+.corner-photo { display: block; }
+.corner-svg { position: absolute; inset: 0; overflow: visible; }
+.corner-shade { fill: rgba(10, 14, 18, .55); }
+.corner-poly { fill: none; stroke: #f0a988; stroke-width: 2; }
+.corner-handle .hit { fill: transparent; }
+.corner-handle .dot { fill: rgba(255, 255, 255, .9); stroke: var(--accent); stroke-width: 3; }
+.corner-handle.active .dot, .corner-handle:focus-visible .dot { fill: var(--accent); stroke: #fff; }
+.corner-handle:focus { outline: none; }
+.corner-loupe {
+  position: absolute; top: 8px; left: 8px; width: 120px; height: 120px; border-radius: 50%;
+  border: 3px solid #fff; box-shadow: 0 2px 10px rgba(0,0,0,.5); pointer-events: none;
+}
+.corner-loupe.right { left: auto; right: 8px; }
+.corner-msg { margin: 8px 0 0; color: #a3261b; font-weight: 600; min-height: 0; }
+.corner-msg:empty { display: none; }
+
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 140px minmax(0, 1fr) 250px; }
 }
@@ -347,4 +376,6 @@ dialog::backdrop { background: rgba(24,34,43,.45); }
   .dlg-form { padding: 16px 14px 14px; }
   .photo-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
   .photo-tools .tt { width: 34px; height: 34px; }
+  .corner-dlg { width: 100vw; max-height: 100dvh; height: 100dvh; margin: 0; border-radius: 0; }
+  .corner-body { padding: 12px 10px; }
 }

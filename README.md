@@ -39,14 +39,18 @@ Layar awal → **Foto ke PDF**, Beranda → Foto ke PDF, atau Halaman → Dari k
 
 - **Ambil foto** membuka kamera belakang bawaan HP (`<input capture="environment">`). Foto beresolusi penuh dan dengan autofokus, tanpa perlu izin kamera dari browser. Di HP, kamera langsung terbuka begitu tombol diketuk. **Dari galeri** bisa memilih beberapa foto sekaligus.
 - Foto bisa diputar, diurutkan, dan dihapus sebelum dijadikan PDF. Pratinjaunya langsung menunjukkan hasil akhir.
-- **Potong otomatis ke tepi kertas**: lembar kertas dideteksi sebagai area terang (ambang Otsu), lalu meja di sekitarnya dibuang.
+- **Koreksi perspektif dengan 4 titik sudut**:
+  - Sudut kertas dideteksi otomatis: area terang terbesar (ambang Otsu), lalu titik ekstremnya pada kedua diagonal.
+  - Ketuk foto di pratinjau untuk membuka editor sudut. Keempat titik bisa digeser dengan jari atau mouse. Saat menyeret, kaca pembesar 3× muncul di sisi yang tidak tertutup jari, dan titik juga bisa digeser dengan tombol panah.
+  - Tersedia tombol *Deteksi otomatis* dan *Seluruh foto*.
+  - Kertas yang difoto miring (trapesium) diluruskan dengan homografi menjadi persegi panjang, sehingga hanya kertasnya yang menjadi halaman.
 - **Mode warna**:
   - *Dokumen*: warna kertas diperkirakan per bagian foto, lalu setiap piksel dibagi dengan warna itu. Hasilnya, bayangan tangan/HP dan cahaya tidak rata hilang, dan kertas menjadi putih.
   - *Warna asli*, *Abu-abu*, *Hitam-putih*.
 - Pilihan kertas: A4, F4, Letter, atau sesuai foto, dengan atau tanpa margin. Hasilnya bisa menjadi dokumen baru atau ditambahkan di akhir dokumen yang sedang dibuka.
 - Hasilnya PDF sungguhan, jadi OCR, kompres, dan semua fitur lain langsung bisa dipakai. Foto tetap diproses di HP dan tidak diunggah ke mana pun.
 
-Belum ada: koreksi perspektif (foto yang diambil sangat miring tetap miring) dan potong manual.
+Belum ada: deteksi tepi untuk kertas di atas latar yang sama terangnya (misalnya meja putih). Untuk kasus itu, geser titiknya secara manual.
 
 Tampilan HP (lebar ≤ 760 px): satu kolom, tab dan ribbon bisa digeser ke samping, thumbnail disembunyikan, dan panel Properti/Cari/Komentar/Formulir menjadi strip di bawah yang terbuka saat tabnya diketuk.
 
