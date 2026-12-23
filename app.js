@@ -2417,6 +2417,8 @@ function gotoHit(i) {
 const INSP_TABS = [['props', 'Properti'], ['search', 'Cari'], ['comments', 'Komentar'], ['forms', 'Formulir']];
 function showInspector(tab) { S.inspTab = tab; $('.inspector').classList.add('open'); refreshInspector(); if (tab === 'search') setTimeout(() => { const i = $('#searchInput'); if (i) { i.focus(); i.select(); } }, 0); }
 function refreshInspector() {
+  // keep the focus (and the phone keyboard) on a field that is re-created by this refresh
+  const act = document.activeElement; const keep = act && act.id && $('#inspBody').contains(act) ? { id: act.id, a: act.selectionStart, b: act.selectionEnd } : null;
   const tabs = $('#inspTabs'); tabs.textContent = '';
   for (const [k, l] of INSP_TABS) tabs.append(h('button', { role: 'tab', 'aria-selected': S.inspTab === k ? 'true' : 'false', onclick: () => { if (S.inspTab === k && $('.inspector').classList.contains('open')) { $('.inspector').classList.remove('open'); refreshInspector(); } else showInspector(k); } }, l));
   const body = $('#inspBody'); body.textContent = '';
@@ -2424,6 +2426,7 @@ function refreshInspector() {
   else if (S.inspTab === 'search') searchPanel(body);
   else if (S.inspTab === 'comments') commentsPanel(body);
   else if (S.inspTab === 'forms') formsPanel(body);
+  if (keep) { const el = document.getElementById(keep.id); if (el && el !== act) { el.focus({ preventScroll: true }); try { if (keep.a != null) el.setSelectionRange(keep.a, keep.b); } catch { /* not a text field */ } } }
 }
 const HINTS = {
   select: 'Klik objek untuk memilih, seret untuk memindah, tarik kotak kecil di sudut untuk mengubah ukuran. Klik dua kali teks untuk mengeditnya.',
@@ -2521,7 +2524,8 @@ function propsPanel(body) {
 }
 function searchPanel(body) {
   const inp = h('input', { id: 'searchInput', type: 'search', value: S.query, placeholder: 'Cari di dokumen…', 'aria-label': 'Kata pencarian' });
-  const go = async () => { await runSearch(inp.value); if (S.hits.length) gotoHit(0); else refreshInspector(); };
+  // On a phone, close the keyboard once a search runs so the results are visible.
+  const go = async () => { if (matchMedia('(pointer: coarse)').matches) inp.blur(); await runSearch(inp.value); if (S.hits.length) gotoHit(0); else refreshInspector(); };
   inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (S.hits.length && inp.value === S.query) gotoHit(S.hitIdx + (e.shiftKey ? -1 : 1)); else go(); } });
   body.append(h('div', { class: 'search-row' }, inp, h('button', { class: 'btn', onclick: go }, 'Cari')));
   if (S.query) {
@@ -2745,8 +2749,19 @@ function wire() {
   $('#zoomInS').addEventListener('click', () => zoomStep(1)); $('#zoomOutS').addEventListener('click', () => zoomStep(-1));
   let wheelT = 0;
   viewer.addEventListener('wheel', (e) => { if (!e.ctrlKey) return; e.preventDefault(); const now = Date.now(); if (now - wheelT < 120) return; wheelT = now; zoomStep(e.deltaY < 0 ? 1 : -1); }, { passive: false });
-  let resizeT = 0;
-  window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (S.fit && S.pages.length) setZoom(0, S.fit); }, 200); });
+  // Refit on real size changes only. A phone keyboard shrinks the height; refitting then would rebuild
+  // the side panel, replace the focused search box and close the keyboard again.
+  let resizeT = 0, lastW = viewer.clientWidth, lastH = viewer.clientHeight;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeT);
+    resizeT = setTimeout(() => {
+      const w = viewer.clientWidth, hh = viewer.clientHeight;
+      const typing = document.activeElement && document.activeElement.matches('input, textarea, select, [contenteditable="true"]');
+      const changed = w !== lastW || (hh !== lastH && !typing);
+      if (w !== lastW || !typing) { lastW = w; lastH = hh; }
+      if (changed && S.fit && S.pages.length) setZoom(0, S.fit);
+    }, 200);
+  });
 
   // drag & drop files
   const dz = $('#dropZone');
